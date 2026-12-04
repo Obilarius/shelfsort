@@ -2,6 +2,12 @@
 
 Each release gets a section `## <version>`; the release workflow publishes it as the release notes.
 
+## 0.4.1
+
+- **Obfuscated release files** – files like `tvs-mr-selfridge-dd51-ded-dl-18p-ithd-avc-301.mkv` were taken for movies with no TMDB match. Now a file that names no season and episode takes them from its release folder (`Mr.Selfridge.S03E01.Folge.1…`); in a season folder the `-301` code at the end gives the episode.
+- **Take a manual match over** – after picking a match by hand for one file, ShelfSort offers it for the other files of the same name or release folder. Each file keeps its own season and episode.
+- An episode Plex knows but has no title for (“Folge 21”) is no longer marked as unknown; the file is simply named without a title.
+
 ## 0.4.0
 
 - **Files numbered by another episode ordering** – e.g. a Disney+ release of Bluey season 3: Disney+ numbers it differently than TheTVDB, which Plex uses, so the episodes played under the wrong titles.
