@@ -158,6 +158,12 @@ def _edition(info: dict, name: str) -> str | None:
     return " ".join(found) or None
 
 
+def episode_in_code(stem: str, season: int) -> list[int]:
+    """Episode from a code like "-301" (season 3, episode 1) that obfuscated files end with."""
+    m = re.search(rf"(?<![^-._ ]){season}(\d{{2}})(?![^-._ ])", stem)
+    return [int(m.group(1))] if m else []
+
+
 def _service(names: list[str], info: dict) -> str | None:
     for rx, service in _SERVICES:
         if any(rx.search(n) for n in names):
@@ -208,6 +214,18 @@ def parse_release(path: Path) -> Parsed:
             return Parsed("episode", title, year, season, [int(e) for e in episodes], part, alt_titles=alts,
                           episode_title=ep_title if isinstance(ep_title, str) else None,
                           service=_service([path.name, path.parent.name], info))
+    # Obfuscated files ("tvs-mr-selfridge-…-301.mkv") look like movies - the release folder says what they are:
+    # "Mr.Selfridge.S03E01.Folge.1…" or, for a whole season, "Mr.Selfridge.S03…" with the episode in the code.
+    if parent.get("type") == "episode" and _first(parent.get("season")) is not None and parent.get("title"):
+        season = int(_first(parent.get("season")))
+        ep = parent.get("episode")
+        episodes = ep if isinstance(ep, list) else ([ep] if ep is not None else [])
+        if not episodes:
+            episodes = episode_in_code(path.stem, season)
+        ep_title = parent.get("episode_title")
+        return Parsed("episode", str(_first(parent.get("title"))), year, season, [int(e) for e in episodes], part,
+                      alt_titles=[title, *alts], episode_title=ep_title if isinstance(ep_title, str) else None,
+                      service=_service([path.name, path.parent.name], {**parent, **info}))
     return Parsed("movie", title, year, part=part, edition=_edition(info, path.name), alt_titles=alts)
 
 

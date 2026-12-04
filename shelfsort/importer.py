@@ -7,7 +7,7 @@ from typing import Callable
 from .library import Library, localized
 from .matcher import find_movie, find_show, movie_by_id, norm, show_by_id
 from .naming import SHOW_NFO, episode_code, episode_name, movie_file, movie_folder, movie_name, show_folder
-from .parse import edition_in, is_extra, is_video, parse_release, walk_videos
+from .parse import edition_in, episode_in_code, is_extra, is_video, parse_release, walk_videos
 from .quality import compare, quality_of
 from .i18n import tr
 from .plan import Override, PlanItem, ScanCancelled, finalize
@@ -163,6 +163,8 @@ def _plan_episode(item: PlanItem, video: Path, tmdb, lib: Library, ov: Override 
     p = item.parsed
     season = ov.season if ov and ov.season is not None else p.season
     episodes = ov.episodes if ov and ov.episodes else p.episodes
+    if season is not None and not episodes:  # season from the match dialog, episode only in a "-302" code
+        episodes = episode_in_code(video.stem, season)
     match = show_by_id(tmdb, ov.tmdb_id) if ov else _find_any(find_show, tmdb, p)
     if not match:
         item.status, item.note = "review", tr("Keine Serie „{title}“ bei TMDB – Doppelklick zum Suchen", title=p.title)
@@ -220,7 +222,9 @@ def _plan_episode(item: PlanItem, video: Path, tmdb, lib: Library, ov: Override 
         item.add_note(tr("Neue Serie"))
     if in_plex:
         item.add_note(tr("Titel laut Plex-Reihenfolge"))
-    if t1 is None:
+    if t1 is None and in_plex and first is not None:
+        item.add_note(tr("Plex kennt die Folge, aber ohne Titel"))  # e.g. "Folge 21" - nothing better anywhere
+    elif t1 is None:
         item.status = "review"
         item.add_note(tr("Folge in Plex-Reihenfolge unbekannt – Nummer prüfen") if in_plex
                       else tr("Folge nicht bei TMDB (andere Reihenfolge?) – ohne Titel"))
@@ -241,7 +245,7 @@ def _check_numbering(item: PlanItem, season: int, episodes: list[int], in_plex: 
         return season, episodes
     p, n = item.parsed, episodes[0]
     here = next((e for e in in_plex if (e.season, e.episode) == (season, n)), None)
-    if p.episode_title:
+    if p.episode_title and not is_placeholder(p.episode_title):
         hit, score = find_by_title(in_plex, p.episode_title, (season, n))
         if hit is not None and score >= 0.9:
             if hit is not here:

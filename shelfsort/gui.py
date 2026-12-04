@@ -28,6 +28,7 @@ from .executor import Blocked, Reporter, TransferInfo, execute, move_file
 from .history_dialog import HistoryDialog
 from . import i18n
 from .i18n import N_, tr
+from .matcher import norm
 from .importer import build_import_plan
 from .library import Library
 from .plan import Override, PlanItem, ScanCancelled
@@ -847,6 +848,38 @@ class MainWindow(QMainWindow):
         table.details.show_item(table.items[table.currentRow()] if table.currentRow() >= 0 else None)
         if multi:
             self.log(tr("Treffer für {n} Einträge gesetzt.", n=len(done)))
+        elif import_mode:
+            self._same_name_too(table, first_group, ov)
+
+    def _same_name_too(self, table: PlanTable, group: str, ov: Override) -> None:
+        """A match picked by hand for one file: offer it for the other files of that name or release folder."""
+        it = next((x for x in table.items if x.group == group), None)
+        if it is None or it.match is None or it.parsed is None:
+            return
+        key = norm(it.parsed.title)
+        others = {x.group: x for x in table.items
+                  if x.group != group and x.replan and x.parsed and x.status != "ok"
+                  and ((it.cleanup and x.cleanup == it.cleanup) or norm(x.parsed.title) == key)
+                  and (x.match is None or x.match.tmdb_id != ov.tmdb_id)}
+        if not others:
+            return
+        answer = QMessageBox.question(
+            self, tr("Treffer übernehmen"),
+            tr("„{title}“ auch für {n} weitere Dateien mit demselben Namen übernehmen?\n"
+               "Jede Datei behält ihre eigene Staffel und Folge.", title=it.match.title, n=len(others)))
+        if answer != QMessageBox.Yes:
+            return
+        errors = []
+        for g, x in others.items():
+            try:
+                # the season only where the file doesn't know its own (no "S04" overruled by "S03")
+                season = ov.season if x.parsed.season is None else None
+                table.replace_group(g, x.replan(Override(ov.kind, ov.tmdb_id, season=season)))
+            except Exception as e:
+                errors.append(f"{x.source.name}: {e}")
+        if errors:
+            QMessageBox.warning(self, "TMDB", "\n".join(errors[:10]))
+        self.log(tr("Treffer für {n} Einträge gesetzt.", n=len(others) + 1))
 
     def run_plan(self, table: PlanTable) -> None:
         table.sync()
