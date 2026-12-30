@@ -2,6 +2,13 @@
 
 Each release gets a section `## <version>`; the release workflow publishes it as the release notes.
 
+## 0.5.0
+
+- **Choose the ordering of a whole release** – e.g. Doctor Who (2023) set to DVD order in Plex, but a season 2 release numbered in aired order: every episode is off by one. Right-click a yellow row (or use the button in the details) and choose which episodes the files hold; all files of the release are renumbered at once, or only the rows you selected. A title in the file name still decides, and numbers you set by hand stay.
+- **The show's ordering in Plex is shown** – in the note and in the details panel, so you can see what the numbers are checked against.
+- Fixed: a “same target” conflict stayed after the other file had been given another number.
+- Fixed: the match dialog started with the number from the file name even if ShelfSort had already corrected it, and confirming it brought the wrong number back.
+
 ## 0.4.1
 
 - **Obfuscated release files** – files like `tvs-mr-selfridge-dd51-ded-dl-18p-ithd-avc-301.mkv` were taken for movies with no TMDB match. Now a file that names no season and episode takes them from its release folder (`Mr.Selfridge.S03E01.Folge.1…`); in a season folder the `-301` code at the end gives the episode.
