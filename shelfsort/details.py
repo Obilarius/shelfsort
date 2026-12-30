@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollA
 
 from . import i18n
 from .i18n import N_, tr
+from .look import plex_pill, setting_text
 from .naming import episode_code
 from .plan import PlanItem
 from .posters import PosterLoader
@@ -72,7 +73,9 @@ class DetailsPanel(QScrollArea):
         self.still.setStyleSheet("background: palette(base); border-radius: 6px; color: gray")
         self.ep_overview = label()
 
-        self.plex_ordering = label()
+        self.plex_caption = label(style="color: gray")
+        self.plex_caption.setText(tr("In Plex eingestellte Reihenfolge:"))
+        self.plex_pill = plex_pill()
         self.source = label(style="color: gray")
         self.note = label()
         self.rematch = QPushButton(tr("Anderen Treffer wählen…"))
@@ -105,13 +108,14 @@ class DetailsPanel(QScrollArea):
         lay = QVBoxLayout(body)
         lay.setContentsMargins(12, 4, 12, 12)
         lay.addLayout(head)
+        lay.addWidget(self.plex_caption)
+        lay.addWidget(self.plex_pill)
         lay.addWidget(self.overview)
         lay.addSpacing(10)
         for w in (self.ep_header, self.still, self.ep_overview):
             lay.addWidget(w)
         lay.addSpacing(10)
-        for w in (self.plex_ordering, self.source, self.file_buttons, self.note, self.ordering, self.rematch,
-                  self.empty):
+        for w in (self.source, self.file_buttons, self.note, self.ordering, self.rematch, self.empty):
             lay.addWidget(w)
         lay.addStretch()
         self.setWidget(body)
@@ -122,7 +126,7 @@ class DetailsPanel(QScrollArea):
         self._current = None
         for w in (self.kind, self.poster, self.title, self.meta, self.link, self.overview,
                   self.ep_header, self.still, self.ep_overview, self.source, self.file_buttons, self.note,
-                  self.ordering, self.plex_ordering):
+                  self.ordering, self.plex_caption, self.plex_pill):
             w.setVisible(False)
         self.empty.setVisible(True)
         self.empty.setText(tr("{count} Einträge ausgewählt.\nEin Treffer für alle – jede Datei behält ihre "
@@ -147,9 +151,11 @@ class DetailsPanel(QScrollArea):
         self.note.setVisible(bool(it and it.note))
         self.rematch.setVisible(bool(it and it.replan))
         self.ordering.setVisible(bool(it and it.readings))
-        self.plex_ordering.setVisible(bool(it and it.plex_ordering))
-        if it and it.plex_ordering:
-            self.plex_ordering.setText(tr("Reihenfolge der Serie in Plex: <b>{ordering}</b>", ordering=it.plex_ordering))
+        setting = it.plex_setting if it else None
+        for w in (self.plex_caption, self.plex_pill):
+            w.setVisible(setting is not None)
+        if setting:
+            self.plex_pill.setText(setting_text(setting))
         if it and it.dialog_kind == "ordering":
             self.rematch.setText(tr("Reihenfolge wählen…"))
         self.empty.setVisible(it is None or m is None)

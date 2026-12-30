@@ -17,6 +17,7 @@ import requests
 from .i18n import N_, tr
 from .matcher import norm
 from .naming import episode_code
+from .plan import PlexSetting
 from .plex import LibraryMap, Plex
 
 log = logging.getLogger("shelfsort")
@@ -73,6 +74,9 @@ class PlexShow:
     def name(self) -> str:
         """Title with year, so two shows of the same name (Doctor Who 2005 and 2023) can be told apart."""
         return f"{self.title} ({self.year})" if self.year else self.title
+
+    def setting(self) -> PlexSetting:
+        return PlexSetting(self.ordering, self.label(self.ordering), self.own_ordering is None, self.name)
 
     def label(self, value: str) -> str:
         return dict(self.options).get(value) or (tr(ORDERING_LABELS[value]) if value in ORDERING_LABELS else value)
@@ -508,10 +512,10 @@ class PlexEpisodeSource:
             log.warning("Plex episode list for %s failed: %s", show_dir.name, e)
             return None
 
-    def own_ordering(self, show_dir: Path, tmdb_id: int | None = None) -> tuple[str, str]:
-        """(value, label) of the ordering Plex numbers the show by."""
+    def setting(self, show_dir: Path, tmdb_id: int | None = None) -> PlexSetting | None:
+        """The ordering the show is set to in Plex."""
         show = self._show(show_dir, tmdb_id)
-        return (show.ordering, show.label(show.ordering)) if show else ("", "")
+        return show.setting() if show else None
 
     def orderings(self, show_dir: Path, tmdb_id: int | None = None,
                   language: str | None = None) -> list[tuple[str, str, list[PlexEpisode]]]:

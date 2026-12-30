@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPalette
-from PySide6.QtWidgets import (QApplication, QProxyStyle, QPushButton, QStyle, QStyledItemDelegate,
-                               QStyleOptionViewItem, QTableWidget)
+from PySide6.QtWidgets import (QApplication, QLabel, QProxyStyle, QPushButton, QSizePolicy, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidget)
+
+from .i18n import tr
+from .plan import PlexSetting
 
 PRIMARY_QSS = """
 QPushButton#primary {
@@ -20,6 +23,19 @@ def primary(button: QPushButton) -> QPushButton:
     """The one main action of a screen ("Scan", "Transfer"): filled with the accent colour."""
     button.setObjectName("primary")
     return button
+
+
+def plex_pill() -> QLabel:
+    """Badge for a value that comes from Plex, in Plex's yellow (readable on light and dark)."""
+    label = QLabel()
+    label.setStyleSheet("background: #e5a00d; color: #1f1f1f; border-radius: 9px; padding: 2px 10px; font-weight: 600")
+    label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+    label.setToolTip(tr("Episoden-Reihenfolge, die in Plex bei dieser Serie eingestellt ist (Stand: letzter Scan)"))
+    return label
+
+
+def setting_text(setting: PlexSetting) -> str:
+    return setting.label + (" · " + tr("Standard der Bibliothek") if setting.default else "")
 
 
 class TableDelegate(QStyledItemDelegate):

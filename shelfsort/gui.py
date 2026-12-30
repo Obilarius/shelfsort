@@ -828,7 +828,8 @@ class MainWindow(QMainWindow):
         if len(rows) > 1:
             groups = {table.items[r].group for r in rows}
             files = [x for x in files if x.group in groups]
-        dlg = OrderingDialog(it.match.title, len(files), ordering_choices(files), it.numbered_by, self)
+        dlg = OrderingDialog(it.match.label(), it.plex_setting, len(files), ordering_choices(files), it.numbered_by,
+                             self)
         if not dlg.exec():
             return
         ov, errors = Override("ordering", 0, ordering=dlg.ordering()), []

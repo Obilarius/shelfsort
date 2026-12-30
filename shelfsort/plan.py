@@ -36,6 +36,15 @@ class Override:
 
 
 @dataclass
+class PlexSetting:
+    """The episode ordering a show is set to in Plex, in Plex's own words."""
+    ordering: str
+    label: str
+    default: bool = False  # nothing set for the show itself: the library's default applies
+    show: str = ""  # title and year in Plex; empty if the show isn't there yet
+
+
+@dataclass
 class Reading:
     """What the number in a release name means in one episode ordering."""
     ordering: str
@@ -69,7 +78,7 @@ class PlanItem:
     # Import only: the number means different episodes depending on the ordering (Plex's own one first)
     readings: list[Reading] = field(default_factory=list)
     numbered_by: str | None = None  # ordering the user picked for the release
-    plex_ordering: str = ""  # label of the ordering the show has in Plex
+    plex_setting: PlexSetting | None = None  # episode ordering the show is set to in Plex
     unclashed: tuple[str, str] | None = None  # status and note before "same target as another file"
 
     def add_note(self, text: str) -> None:

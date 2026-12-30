@@ -18,7 +18,7 @@ from .naming import (SEASON_DIR_RE, SHOW_NFO, YEAR_SUFFIX_RE, episode_code, epis
                      movie_name, show_folder, strip_ids, title_of, tmdb_id_of, valid_movie_dir, valid_show_dir)
 from .parse import (RELEASE_JUNK, current_episode_title, edition_in, episode_numbers, has_video, parse_release,
                     walk_videos)
-from .plan import Op, Override, PlanItem, ScanCancelled, finalize
+from .plan import Op, Override, PlanItem, PlexSetting, ScanCancelled, finalize
 from .plex_sync import PlexCatalog, PlexEpisode, ProviderError, find_by_title, is_placeholder, season_offsets
 
 log = logging.getLogger("shelfsort")
@@ -82,7 +82,8 @@ def build_audit_plan(tmdb, lib: Library, opts: AuditOptions,
                         hints = catalog.ordering_hints(plex_shows[str(d).lower()], eps)
                     except Exception as e:  # only an extra check - never let it stop the library check
                         log.warning("Length check for %s failed: %s", d.name, e)
-                    items += audit_show_dir(d, t, lib, opts, plex_eps=eps, hints=hints)
+                    items += audit_show_dir(d, t, lib, opts, plex_eps=eps, hints=hints,
+                                            setting=plex_shows[str(d).lower()].setting())
                     continue
             items += fn(d, t, lib, opts)
         except Exception as e:
@@ -237,9 +238,10 @@ def audit_movie_dir(d: Path, tmdb, lib: Library, opts: AuditOptions,
 
 def audit_show_dir(d: Path, tmdb, lib: Library, opts: AuditOptions,
                    override: Override | None = None, plex_eps: list[PlexEpisode] | None = None,
-                   hints: dict | None = None, chosen: dict[int, str] | None = None) -> list[PlanItem]:
+                   hints: dict | None = None, chosen: dict[int, str] | None = None,
+                   setting: PlexSetting | None = None) -> list[PlanItem]:
     """hints: seasons whose file lengths fit other orderings (PlexCatalog.ordering_hints);
-    chosen: the ordering picked by hand for such a season."""
+    chosen: the ordering picked by hand for such a season; setting: the show's ordering in Plex."""
     group = str(d)
     videos = walk_videos(d)
     if not videos:
@@ -256,8 +258,8 @@ def audit_show_dir(d: Path, tmdb, lib: Library, opts: AuditOptions,
     def replan(ov: Override) -> list[PlanItem]:
         if ov.kind == "ordering":
             picked = {**(chosen or {}), ov.season: ov.ordering}
-            return finalize(audit_show_dir(d, tmdb, lib, opts, override, plex_eps, hints, picked))
-        return finalize(audit_show_dir(d, tmdb, lib, opts, ov, plex_eps, hints, chosen))
+            return finalize(audit_show_dir(d, tmdb, lib, opts, override, plex_eps, hints, picked, setting))
+        return finalize(audit_show_dir(d, tmdb, lib, opts, ov, plex_eps, hints, chosen, setting))
 
     show_id = tmdb_id_of(d.name)
     display = strip_ids(d.name)
@@ -375,6 +377,8 @@ def audit_show_dir(d: Path, tmdb, lib: Library, opts: AuditOptions,
             it.status = "conflict"
             it.add_note(tr("{code} ist schon belegt durch „{name}“ (wird nicht verschoben)",
                             code=episode_code(*n), name=blocker.name))
+    for it in items:
+        it.plex_setting = setting
     return items
 
 

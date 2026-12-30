@@ -6,8 +6,8 @@ from test_core import FakeTMDB, touch
 
 from shelfsort.importer import build_import_plan, ordering_choices, release_files
 from shelfsort.library import Library
-from shelfsort.plan import Override, PlanItem, finalize, mark_duplicates
-from shelfsort.plex_sync import PlexEpisode
+from shelfsort.plan import Override, PlanItem, PlexSetting, finalize, mark_duplicates
+from shelfsort.plex_sync import PlexEpisode, PlexShow
 
 AIRED = ["Die Revolution der Roboter", "Lux", "Ruf der Tiefe", "Glückstag"]
 DVD = ["Joy to the World", *AIRED]
@@ -22,8 +22,8 @@ class Source:
     def __call__(self, show_dir, tmdb_id=None, language=None):
         return eps(DVD)
 
-    def own_ordering(self, show_dir, tmdb_id=None):
-        return "tvdbDvd", "TheTVDB (DVD)"
+    def setting(self, show_dir, tmdb_id=None):
+        return PlexSetting("tvdbDvd", "TheTVDB (DVD)", show="Doctor Who (2023)")
 
     def orderings(self, show_dir, tmdb_id=None, language=None):
         return [("tmdbAiring", "TMDB (Ausstrahlung)", eps(AIRED)), ("tvdbAiring", "TheTVDB (Ausstrahlung)", eps(AIRED)),
@@ -65,17 +65,19 @@ def test_one_choice_renumbers_the_release_and_clears_the_clash(scan):
     joy, first = by_code(items, "S02E00"), by_code(items, "S02E01")
     assert joy.status == first.status == "conflict"  # both would be "Joy to the World"
     assert "Rechtsklick" in first.note
-    assert first.plex_ordering == "TheTVDB (DVD)" and "eingestellt: TheTVDB (DVD)" in first.note
+    assert first.plex_setting.label == "TheTVDB (DVD)" and "eingestellt: TheTVDB (DVD)" in first.note
 
     files = release_files(items, first)
     assert len(files) == 3  # the title in the name already settled the special
     choices = ordering_choices(files)
     assert [(c.labels, c.own) for c in choices] == [
-        (["TheTVDB (DVD)", "The Movie Database (Blu-ray)"], True),
-        (["TMDB (Ausstrahlung)", "TheTVDB (Ausstrahlung)"], False)]  # same meaning = one choice
-    assert [r.title for r in choices[1].examples] == AIRED[:3]
+        (["TMDB (Ausstrahlung)", "TheTVDB (Ausstrahlung)"], False),  # same meaning = one choice
+        (["TheTVDB (DVD)", "The Movie Database (Blu-ray)"], True)]
+    assert [(e.code, e.title, e.new_code) for e in choices[0].examples] == [
+        ("S02E01", AIRED[0], "S02E02"), ("S02E02", AIRED[1], "S02E03"), ("S02E03", AIRED[2], "S02E04")]
+    assert [e.new_code for e in choices[1].examples] == ["S02E01", "S02E02", "S02E03"]
 
-    choose(items, first, choices[1].ordering)
+    choose(items, first, choices[0].ordering)
     names = {i.source.name[16:22]: i.target.name for i in items}
     assert names == {"S02E00": "Doctor Who - S02E01 - Joy to the World.mkv",
                      "S02E01": "Doctor Who - S02E02 - Die Revolution der Roboter.mkv",
@@ -87,6 +89,43 @@ def test_one_choice_renumbers_the_release_and_clears_the_clash(scan):
     choose(items, by_code(items, "S02E01"), "tvdbDvd")  # and back: the numbers are right as they are
     assert by_code(items, "S02E02").target.name == "Doctor Who - S02E02 - Die Revolution der Roboter.mkv"
     assert by_code(items, "S02E02").status == "ok"
+
+
+def test_plex_setting_says_where_it_comes_from():
+    from shelfsort.look import setting_text
+    options = [("tvdbDvd", "TheTVDB (DVD)"), ("tvdbAiring", "TheTVDB (Aired)")]  # Plex's own wording
+    own = PlexShow("Doctor Who", "1", "g", "tvdbDvd", Path("x"), "tvdbDvd", options, year=2023).setting()
+    assert (own.label, own.default, own.show) == ("TheTVDB (DVD)", False, "Doctor Who (2023)")
+    assert setting_text(own) == "TheTVDB (DVD)"
+    default = PlexShow("Bluey", "2", "g", "tvdbAiring", Path("x"), None, options).setting()
+    assert setting_text(default) == "TheTVDB (Aired) · Standard der Bibliothek"
+
+
+def test_dialog_says_what_becomes_of_the_number():
+    from shelfsort.importer import OrderingExample as Ex
+    from shelfsort.ordering_dialog import change
+    assert change(Ex("S02E02", "Lux", "S02E03", False)) == "Folge 02 wird <b>Folge 03</b>"
+    assert change(Ex("S02E02", "Lux", "S02E02", False)) == "Folge 02 bleibt <b>Folge 02</b>"
+    assert change(Ex("S00E04", "Vom Himmel hoch", "S01E04", False)) == "S00E04 wird <b>S01E04</b>"
+    assert "bitte prüfen" in change(Ex("S02E09", "", "S02E09", False))
+
+
+def test_choices_show_what_the_library_already_has(scan, tmp_path):
+    touch(tmp_path / "tv" / "Doctor Who {tmdb-239770}" / "Season 02" /
+          "Doctor Who - S02E02 - Die Revolution der Roboter.mkv")
+    items = scan(f"{RELEASE}/Doctor.Who.2023.S02E02.1080p.BluRay.x264-GRP.mkv",
+                 f"{RELEASE}/Doctor.Who.2023.S02E03.1080p.BluRay.x264-GRP.mkv")
+    other, own = ordering_choices(release_files(items, items[0]))
+    assert own.own and [e.exists for e in own.examples] == [True, False]
+    assert [e.exists for e in other.examples] == [False, False]
+
+
+def test_an_episode_missing_in_plex_is_said_so(scan, monkeypatch):
+    monkeypatch.setattr(Source, "__call__", lambda *a, **k: eps(DVD[:4]))  # Plex has no "Glückstag" yet
+    items = scan(f"{RELEASE}/Doctor.Who.2023.S02E03.1080p.BluRay.x264-GRP.mkv",
+                 f"{RELEASE}/Doctor.Who.2023.S02E04.1080p.BluRay.x264-GRP.mkv")
+    aired = next(c for c in ordering_choices(release_files(items, items[0])) if not c.own)
+    assert [(e.title, e.new_code) for e in aired.examples] == [("Ruf der Tiefe", "S02E04"), ("Glückstag", "")]
 
 
 def test_double_episodes_and_unknown_numbers(scan):

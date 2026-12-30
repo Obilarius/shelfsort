@@ -1,14 +1,14 @@
 """Planning the import of downloaded releases into the Plex library."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from .library import Library, localized
 from .matcher import find_movie, find_show, movie_by_id, norm, show_by_id
 from .naming import SHOW_NFO, episode_code, episode_name, movie_file, movie_folder, movie_name, show_folder
-from .parse import edition_in, episode_in_code, is_extra, is_video, parse_release, walk_videos
+from .parse import edition_in, episode_in_code, episode_numbers, is_extra, is_video, parse_release, walk_videos
 from .quality import compare, quality_of
 from .i18n import tr
 from .plan import Override, PlanItem, Reading, ScanCancelled, finalize
@@ -195,8 +195,8 @@ def _plan_episode(item: PlanItem, video: Path, tmdb, lib: Library, ov: Override 
     # (e.g. TheTVDB "BBC iPlayer"), so the name matches what Plex shows for this number.
     # New shows too: Plex will number them by the library's default ordering once imported.
     in_plex = plex_eps(show_dir, match.tmdb_id, language) if plex_eps else None
-    if in_plex and hasattr(plex_eps, "own_ordering"):
-        item.plex_ordering = plex_eps.own_ordering(show_dir, match.tmdb_id)[1]
+    if in_plex and hasattr(plex_eps, "setting"):
+        item.plex_setting = plex_eps.setting(show_dir, match.tmdb_id)
     if in_plex and not (ov and ov.episodes):
         season, episodes = _check_numbering(item, season, episodes, in_plex, plex_eps, show_dir, match.tmdb_id,
                                             language)
@@ -233,8 +233,8 @@ def _plan_episode(item: PlanItem, video: Path, tmdb, lib: Library, ov: Override 
     elif not existing:
         item.add_note(tr("Neue Serie"))
     if in_plex:
-        item.add_note(tr("Titel laut Plex-Reihenfolge „{ordering}“", ordering=item.plex_ordering)
-                      if item.plex_ordering else tr("Titel laut Plex-Reihenfolge"))
+        item.add_note(tr("Titel laut Plex-Reihenfolge „{ordering}“", ordering=item.plex_setting.label)
+                      if item.plex_setting else tr("Titel laut Plex-Reihenfolge"))
     if t1 is None and in_plex and first is not None:
         item.add_note(tr("Plex kennt die Folge, aber ohne Titel"))  # e.g. "Folge 21" - nothing better anywhere
     elif t1 is None:
@@ -260,7 +260,7 @@ def _check_numbering(item: PlanItem, season: int, episodes: list[int], in_plex: 
     if not single and not picked:
         return season, episodes
     old = episode_code(season, episodes)
-    own, own_label = plex_eps.own_ordering(show_dir, tmdb_id) if hasattr(plex_eps, "own_ordering") else ("", "")
+    own, own_label = (item.plex_setting.ordering, item.plex_setting.label) if item.plex_setting else ("", "")
     others: list = []
 
     def load_others() -> list:
@@ -347,12 +347,21 @@ def _plex_numbers(season: int, episodes: list[int], source: list[PlexEpisode],
 
 
 @dataclass
+class OrderingExample:
+    """One file under a choice of ordering: what it holds and what becomes of it."""
+    code: str  # number in the file name
+    title: str  # episode it would be; empty: the ordering has no such number
+    new_code: str  # number it gets; empty: Plex's ordering doesn't have the episode
+    exists: bool  # the library already has that file
+
+
+@dataclass
 class OrderingChoice:
     """Orderings that read all files of a release the same way."""
     ordering: str
     labels: list[str]
-    examples: list[Reading]
     own: bool  # the ordering Plex uses: the numbers are right as they are
+    examples: list[OrderingExample] = field(default_factory=list)
 
 
 def release_files(items: list[PlanItem], it: PlanItem) -> list[PlanItem]:
@@ -363,8 +372,9 @@ def release_files(items: list[PlanItem], it: PlanItem) -> list[PlanItem]:
 
 
 def ordering_choices(items: list[PlanItem], examples: int = 3) -> list[OrderingChoice]:
-    """What to choose from for these files: orderings that make no difference for them are one choice."""
-    rows = [it.readings for it in items if it.readings]
+    """What to choose from for these files, likeliest first: orderings that make no difference are one choice."""
+    items = [it for it in items if it.readings]
+    rows = [it.readings for it in items]
     if not rows:
         return []
     by_meaning: dict[tuple, OrderingChoice] = {}
@@ -376,5 +386,17 @@ def ordering_choices(items: list[PlanItem], examples: int = 3) -> list[OrderingC
         if key in by_meaning:
             by_meaning[key].labels.append(first.label)
         else:
-            by_meaning[key] = OrderingChoice(first.ordering, [first.label], column[:examples], own=i == 0)
-    return list(by_meaning.values())
+            by_meaning[key] = OrderingChoice(first.ordering, [first.label], own=i == 0)
+            by_meaning[key].examples = [_example(it, r) for it, r in zip(items[:examples], column)]
+    # Plex's own numbers are what raised the doubt; and nobody imports what is already there
+    return sorted(by_meaning.values(), key=lambda c: (sum(e.exists for e in c.examples), c.own))
+
+
+def _example(it: PlanItem, reading: Reading) -> OrderingExample:
+    new = it.replan(Override("ordering", 0, ordering=reading.ordering))[0]
+    nums = episode_numbers(new.target.name) if new.target else None
+    code = episode_code(*nums) if nums else ""
+    own = it.readings[0]
+    if code == reading.code and reading.guid != own.guid:
+        code = ""  # kept its number only because there is none for it in Plex
+    return OrderingExample(reading.code, reading.title, code, bool(code and new.target.exists()))
