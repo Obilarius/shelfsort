@@ -2,6 +2,11 @@
 
 Each release gets a section `## <version>`; the release workflow publishes it as the release notes.
 
+## 0.5.1
+
+- **The ordering set in Plex is a pill** – at the top of the details panel (import and library check) and in the ordering dialog you see which episode ordering the show is set to in Plex, and whether that is only the library default.
+- **Clearer dialog for the release ordering** – each choice says what happens to the numbers (“episode 02 becomes episode 03”), with the title behind it and a warning if the library already has the episode. The likelier choice comes first.
+
 ## 0.5.0
 
 - **Choose the ordering of a whole release** – e.g. Doctor Who (2023) set to DVD order in Plex, but a season 2 release numbered in aired order: every episode is off by one. Right-click a yellow row (or use the button in the details) and choose which episodes the files hold; all files of the release are renumbered at once, or only the rows you selected. A title in the file name still decides, and numbers you set by hand stay.
