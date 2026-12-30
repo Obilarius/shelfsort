@@ -1,6 +1,7 @@
 """Planning the import of downloaded releases into the Plex library."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -10,7 +11,7 @@ from .naming import SHOW_NFO, episode_code, episode_name, movie_file, movie_fold
 from .parse import edition_in, episode_in_code, is_extra, is_video, parse_release, walk_videos
 from .quality import compare, quality_of
 from .i18n import tr
-from .plan import Override, PlanItem, ScanCancelled, finalize
+from .plan import Override, PlanItem, Reading, ScanCancelled, finalize
 from .plex_sync import SERVICE_ORDERING, PlexEpisode, find_by_title, is_placeholder
 
 ProgressFn = Callable[[str, int, int], None]
@@ -38,14 +39,23 @@ def build_import_plan(root: Path, tmdb, lib: Library, min_bytes: int,
 
 
 def plan_import(video: Path, root: Path, tmdb, lib: Library, override: Override | None = None,
-                plex_eps: EpisodeSource | None = None, target: Path | None = None) -> PlanItem:
-    """target: library folder chosen by the user; None = where the movie/show already is, else the default."""
+                plex_eps: EpisodeSource | None = None, target: Path | None = None,
+                numbered_by: str | None = None) -> PlanItem:
+    """target: library folder chosen by the user; None = where the movie/show already is, else the default.
+    numbered_by: episode ordering the user picked for the release."""
     parsed = parse_release(video)
     kind = ("movie" if override.kind == "movie" else "episode") if override else parsed.kind
     item = PlanItem(kind=kind, source=video, group=str(video), parsed=parsed,
                     dialog_kind="movie" if kind == "movie" else "show")
-    item.replan = lambda ov: finalize([plan_import(video, root, tmdb, lib, ov, plex_eps, target)])
-    item.retarget = lambda t: finalize([plan_import(video, root, tmdb, lib, override, plex_eps, t)])
+    item.numbered_by = numbered_by
+
+    def replan(ov: Override) -> list[PlanItem]:
+        if ov.kind == "ordering":  # keeps a match picked by hand
+            return finalize([plan_import(video, root, tmdb, lib, override, plex_eps, target, ov.ordering)])
+        return finalize([plan_import(video, root, tmdb, lib, ov, plex_eps, target, numbered_by)])
+
+    item.replan = replan
+    item.retarget = lambda t: finalize([plan_import(video, root, tmdb, lib, override, plex_eps, t, numbered_by)])
     item.cleanup = release_dir(video, root)
     try:
         if kind == "movie":
@@ -185,6 +195,8 @@ def _plan_episode(item: PlanItem, video: Path, tmdb, lib: Library, ov: Override 
     # (e.g. TheTVDB "BBC iPlayer"), so the name matches what Plex shows for this number.
     # New shows too: Plex will number them by the library's default ordering once imported.
     in_plex = plex_eps(show_dir, match.tmdb_id, language) if plex_eps else None
+    if in_plex and hasattr(plex_eps, "own_ordering"):
+        item.plex_ordering = plex_eps.own_ordering(show_dir, match.tmdb_id)[1]
     if in_plex and not (ov and ov.episodes):
         season, episodes = _check_numbering(item, season, episodes, in_plex, plex_eps, show_dir, match.tmdb_id,
                                             language)
@@ -221,7 +233,8 @@ def _plan_episode(item: PlanItem, video: Path, tmdb, lib: Library, ov: Override 
     elif not existing:
         item.add_note(tr("Neue Serie"))
     if in_plex:
-        item.add_note(tr("Titel laut Plex-Reihenfolge"))
+        item.add_note(tr("Titel laut Plex-Reihenfolge „{ordering}“", ordering=item.plex_ordering)
+                      if item.plex_ordering else tr("Titel laut Plex-Reihenfolge"))
     if t1 is None and in_plex and first is not None:
         item.add_note(tr("Plex kennt die Folge, aber ohne Titel"))  # e.g. "Folge 21" - nothing better anywhere
     elif t1 is None:
@@ -238,28 +251,61 @@ def _check_numbering(item: PlanItem, season: int, episodes: list[int], in_plex: 
     """Is the number in the release name the episode Plex means by it? Returns the number to use.
 
     Releases count the way their source does: a Disney+ release numbers Bluey season 3 differently than
-    TheTVDB, which Plex uses. An episode title in the name decides; a streaming tag translates the number
-    through that service's ordering; a number that means another episode in some ordering gets a review.
+    TheTVDB, which Plex uses. An episode title in the name decides, then the ordering picked for the release;
+    a streaming tag translates the number through that service's ordering; a number that means another
+    episode in some ordering gets a review.
     """
-    if len(episodes) != 1:
+    p, n, picked = item.parsed, episodes[0], item.numbered_by
+    single = len(episodes) == 1
+    if not single and not picked:
         return season, episodes
-    p, n = item.parsed, episodes[0]
+    old = episode_code(season, episodes)
+    own, own_label = plex_eps.own_ordering(show_dir, tmdb_id) if hasattr(plex_eps, "own_ordering") else ("", "")
+    others: list = []
+
+    def load_others() -> list:
+        return plex_eps.orderings(show_dir, tmdb_id, language) if hasattr(plex_eps, "orderings") else []
+
+    translated = None
+    if picked:
+        others = load_others()
+        eps = in_plex if picked == own else next((e for v, _, e in others if v == picked), [])
+        translated = _plex_numbers(season, episodes, eps, in_plex)
+
     here = next((e for e in in_plex if (e.season, e.episode) == (season, n)), None)
-    if p.episode_title and not is_placeholder(p.episode_title):
+    if single and p.episode_title and not is_placeholder(p.episode_title):
         hit, score = find_by_title(in_plex, p.episode_title, (season, n))
         if hit is not None and score >= 0.9:
             if hit is not here:
-                item.status = "review"
+                if translated != (hit.season, [hit.episode]):
+                    item.status = "review"
                 item.add_note(tr("Nummer nach Titel im Namen: {old} → {new} („{title}“)",
-                                 old=episode_code(season, [n]), new=episode_code(hit.season, [hit.episode]),
-                                 title=hit.title))
+                                 old=old, new=episode_code(hit.season, [hit.episode]), title=hit.title))
             return hit.season, [hit.episode]
-    orderings = getattr(plex_eps, "orderings", None)
+
     differ = []  # (ordering, label, episode) where another ordering means another episode by this number
-    for value, label, eps in (orderings(show_dir, tmdb_id, language) if orderings else []):
-        other = next((e for e in eps if (e.season, e.episode) == (season, n)), None)
-        if other and (here is None or (other.guid and other.guid != here.guid)):
-            differ.append((value, label, other))
+    if single:
+        others = others or load_others()
+        readings = [Reading(own, own_label, old, here.title if here else "", here.guid if here else "")]
+        for value, label, eps in others:
+            other = next((e for e in eps if (e.season, e.episode) == (season, n)), None)
+            readings.append(Reading(value, label, old, other.title if other else "", other.guid if other else ""))
+            if other and (here is None or (other.guid and other.guid != here.guid)):
+                differ.append((value, label, other))
+        if differ:
+            item.readings = readings
+
+    if picked:
+        label = own_label if picked == own else next((lb for v, lb, _ in others if v == picked), picked)
+        if translated is None:
+            item.status = "review"
+            item.add_note(tr("{code} gibt es in „{ordering}“ nicht oder Plex kennt die Folge nicht – Nummer prüfen",
+                             code=old, ordering=label))
+            return season, episodes
+        if translated != (season, episodes):
+            item.add_note(tr("Release zählt nach „{ordering}“: {old} → {new}", ordering=label, old=old,
+                             new=episode_code(*translated)))
+        return translated
     if not differ:
         return season, episodes
     item.status = "review"
@@ -268,14 +314,67 @@ def _check_numbering(item: PlanItem, season: int, episodes: list[int], in_plex: 
     mapped = next((e for e in in_plex if src and e.guid and e.guid == src[2].guid), None)
     if mapped:
         item.add_note(tr("{service}-Release: {old} ist dort „{title}“ – in Plex {new}", service=p.service,
-                         old=episode_code(season, [n]), title=mapped.title,
-                         new=episode_code(mapped.season, [mapped.episode])))
+                         old=old, title=mapped.title, new=episode_code(mapped.season, [mapped.episode])))
         return mapped.season, [mapped.episode]
     names: dict[str, list[str]] = {}
     for _, label, e in differ:
         names.setdefault(e.title, []).append(label)
-    item.add_note(tr("{code} ist je nach Reihenfolge eine andere Folge ({others}) – bitte prüfen",
-                     code=episode_code(season, [n]),
-                     others="; ".join(tr("„{title}“ bei {orderings}", title=t, orderings=", ".join(labels))
-                                      for t, labels in names.items())))
+    elsewhere = "; ".join(tr("„{title}“ bei {orderings}", title=t, orderings=", ".join(labels))
+                          for t, labels in names.items())
+    if here and own_label:
+        item.add_note(tr("In Plex ist {code} „{title}“ (eingestellt: {ordering}), sonst {others} – zählt das Release "
+                         "anders? Rechtsklick: Reihenfolge des Releases wählen", code=old, title=here.title,
+                         ordering=own_label, others=elsewhere))
+    else:
+        item.add_note(tr("{code} ist je nach Reihenfolge eine andere Folge ({others}) – bitte prüfen oder per "
+                         "Rechtsklick die Reihenfolge des Releases wählen", code=old, others=elsewhere))
     return season, episodes
+
+
+def _plex_numbers(season: int, episodes: list[int], source: list[PlexEpisode],
+                  in_plex: list[PlexEpisode]) -> tuple[int, list[int]] | None:
+    """Numbers of one ordering in the ordering Plex uses; None if an episode is missing or a double
+    episode would no longer be one."""
+    there = {(e.season, e.episode): e.guid for e in source if e.guid}
+    here = {e.guid: (e.season, e.episode) for e in in_plex if e.guid}
+    found = [here.get(there.get((season, n), "")) for n in range(episodes[0], episodes[-1] + 1)]
+    if not found or None in found:
+        return None
+    first_season, first = found[0]
+    if found != [(first_season, first + i) for i in range(len(found))]:
+        return None
+    return first_season, [first] if len(found) == 1 else [first, first + len(found) - 1]
+
+
+@dataclass
+class OrderingChoice:
+    """Orderings that read all files of a release the same way."""
+    ordering: str
+    labels: list[str]
+    examples: list[Reading]
+    own: bool  # the ordering Plex uses: the numbers are right as they are
+
+
+def release_files(items: list[PlanItem], it: PlanItem) -> list[PlanItem]:
+    """The files a choice of ordering for `it` applies to: same show, same release folder."""
+    return [x for x in items if x.replan and x.status != "done" and x.kind == "episode" and x.match and it.match
+            and x.match.tmdb_id == it.match.tmdb_id and x.cleanup == it.cleanup
+            and (x.readings or (x.parsed and len(x.parsed.episodes) > 1))]
+
+
+def ordering_choices(items: list[PlanItem], examples: int = 3) -> list[OrderingChoice]:
+    """What to choose from for these files: orderings that make no difference for them are one choice."""
+    rows = [it.readings for it in items if it.readings]
+    if not rows:
+        return []
+    by_meaning: dict[tuple, OrderingChoice] = {}
+    for i, first in enumerate(rows[0]):
+        column = [next((r for r in row if r.ordering == first.ordering), Reading("", "", "")) for row in rows]
+        if not any(r.title for r in column):
+            continue  # has none of these numbers
+        key = tuple(r.guid or r.title for r in column)
+        if key in by_meaning:
+            by_meaning[key].labels.append(first.label)
+        else:
+            by_meaning[key] = OrderingChoice(first.ordering, [first.label], column[:examples], own=i == 0)
+    return list(by_meaning.values())

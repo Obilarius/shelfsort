@@ -508,6 +508,10 @@ class PlexEpisodeSource:
             log.warning("Plex episode list for %s failed: %s", show_dir.name, e)
             return None
 
+    def own_ordering(self, show_dir: Path, tmdb_id: int | None = None) -> tuple[str, str]:
+        """(value, label) of the ordering Plex numbers the show by."""
+        show = self._show(show_dir, tmdb_id)
+        return (show.ordering, show.label(show.ordering)) if show else ("", "")
 
     def orderings(self, show_dir: Path, tmdb_id: int | None = None,
                   language: str | None = None) -> list[tuple[str, str, list[PlexEpisode]]]:

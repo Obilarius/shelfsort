@@ -26,6 +26,7 @@ def _date_de(d: str) -> str:
 
 class DetailsPanel(QScrollArea):
     rematch_requested = Signal()
+    ordering_requested = Signal()
     show_requested = Signal()  # open the file manager at the file
     play_requested = Signal()  # play the video with the default player
 
@@ -71,10 +72,13 @@ class DetailsPanel(QScrollArea):
         self.still.setStyleSheet("background: palette(base); border-radius: 6px; color: gray")
         self.ep_overview = label()
 
+        self.plex_ordering = label()
         self.source = label(style="color: gray")
         self.note = label()
         self.rematch = QPushButton(tr("Anderen Treffer wählen…"))
         self.rematch.clicked.connect(self.rematch_requested)
+        self.ordering = QPushButton(tr("Reihenfolge des Releases wählen…"))
+        self.ordering.clicked.connect(self.ordering_requested)
         self.show_btn = QPushButton(tr("Im Ordner zeigen"))
         self.show_btn.clicked.connect(self.show_requested)
         self.play_btn = QPushButton(tr("Video abspielen"))
@@ -106,7 +110,8 @@ class DetailsPanel(QScrollArea):
         for w in (self.ep_header, self.still, self.ep_overview):
             lay.addWidget(w)
         lay.addSpacing(10)
-        for w in (self.source, self.file_buttons, self.note, self.rematch, self.empty):
+        for w in (self.plex_ordering, self.source, self.file_buttons, self.note, self.ordering, self.rematch,
+                  self.empty):
             lay.addWidget(w)
         lay.addStretch()
         self.setWidget(body)
@@ -116,7 +121,8 @@ class DetailsPanel(QScrollArea):
         """Several rows selected: offer one match for all of them."""
         self._current = None
         for w in (self.kind, self.poster, self.title, self.meta, self.link, self.overview,
-                  self.ep_header, self.still, self.ep_overview, self.source, self.file_buttons, self.note):
+                  self.ep_header, self.still, self.ep_overview, self.source, self.file_buttons, self.note,
+                  self.ordering, self.plex_ordering):
             w.setVisible(False)
         self.empty.setVisible(True)
         self.empty.setText(tr("{count} Einträge ausgewählt.\nEin Treffer für alle – jede Datei behält ihre "
@@ -140,6 +146,10 @@ class DetailsPanel(QScrollArea):
             self.play_btn.setEnabled(main_video(it.source) is not None)
         self.note.setVisible(bool(it and it.note))
         self.rematch.setVisible(bool(it and it.replan))
+        self.ordering.setVisible(bool(it and it.readings))
+        self.plex_ordering.setVisible(bool(it and it.plex_ordering))
+        if it and it.plex_ordering:
+            self.plex_ordering.setText(tr("Reihenfolge der Serie in Plex: <b>{ordering}</b>", ordering=it.plex_ordering))
         if it and it.dialog_kind == "ordering":
             self.rematch.setText(tr("Reihenfolge wählen…"))
         self.empty.setVisible(it is None or m is None)

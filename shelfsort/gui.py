@@ -24,14 +24,16 @@ from .details import DetailsPanel
 from .dialogs import SettingsDialog, show_about
 from .look import PRIMARY_QSS, HintTable, primary, setup_table
 from .match_dialog import MatchDialog
+from .ordering_dialog import OrderingDialog
+from .parse import episode_numbers
 from .executor import Blocked, Reporter, TransferInfo, execute, move_file
 from .history_dialog import HistoryDialog
 from . import i18n
 from .i18n import N_, tr
 from .matcher import norm
-from .importer import build_import_plan
+from .importer import build_import_plan, ordering_choices, release_files
 from .library import Library
-from .plan import Override, PlanItem, ScanCancelled
+from .plan import Override, PlanItem, ScanCancelled, mark_duplicates
 from .plex import Plex
 from .plex_sync import PlexCatalog, PlexEpisodeSource, catalog_for, specials_overview
 from .reveal import main_video, play as play_video, show_in_folder
@@ -204,7 +206,9 @@ class PlanTable(HintTable):
         self.sync()
         idx = next((i for i, it in enumerate(self.items) if it.group == group), len(self.items))
         rest = [it for it in self.items if it.group != group]
-        self.set_items(rest[:idx] + new + rest[idx:])
+        items = rest[:idx] + new + rest[idx:]
+        mark_duplicates(items)  # the change may have solved (or caused) a clash with another row
+        self.set_items(items)
 
 
 # --- main window --------------------------------------------------------------------------
@@ -402,6 +406,7 @@ class MainWindow(QMainWindow):
 
         table.itemSelectionChanged.connect(selection_changed)
         details.rematch_requested.connect(lambda: self._rematch(table, table.currentRow(), import_mode))
+        details.ordering_requested.connect(lambda: self._choose_release_ordering(table, [table.currentRow()]))
         details.show_requested.connect(lambda: self._show_file(table, table.currentRow()))
         details.play_requested.connect(lambda: self._play_file(table, table.currentRow()))
 
@@ -416,6 +421,9 @@ class MainWindow(QMainWindow):
             n = len(rows)
             menu = QMenu(table)
             act = menu.addAction(tr("Treffer für {n} Einträge wählen…", n=n) if n > 1 else tr("Anderen Treffer wählen…"))
+            order = None
+            if any(table.items[r].readings for r in rows):
+                order = menu.addAction(tr("Reihenfolge des Releases wählen…"))
             targets = {}
             if import_mode:
                 # move the selection into another library of the same kind (movies/shows)
@@ -434,8 +442,12 @@ class MainWindow(QMainWindow):
             play = menu.addAction(tr("Video abspielen"))
             play.setEnabled(main_video(table.items[row].source) is not None)
             chosen = menu.exec(table.viewport().mapToGlobal(pos))
+            if chosen is None:
+                return
             if chosen == act:
                 self._rematch(table, row, import_mode)
+            elif chosen == order:
+                self._choose_release_ordering(table, rows)
             elif chosen in targets:
                 self._retarget(table, rows, targets[chosen])
             elif chosen == show:
@@ -801,6 +813,35 @@ class MainWindow(QMainWindow):
         table.replace_group(group, it.replan(Override("ordering", 0, ordering=value)))
         new_row = next((i for i, x in enumerate(table.items) if x.group == group), 0)
         table.selectRow(min(new_row, table.rowCount() - 1))
+        table.details.show_item(table.items[table.currentRow()] if table.currentRow() >= 0 else None)
+
+    def _choose_release_ordering(self, table: PlanTable, rows: list[int]) -> None:
+        """Import: which ordering does the release count by? One answer for all its files (or the selected ones)."""
+        if self._thread:
+            return
+        table.sync()
+        picked = [table.items[r] for r in rows if 0 <= r < len(table.items) and table.items[r].readings]
+        if not picked:
+            return
+        it = picked[0]
+        files = release_files(table.items, it)
+        if len(rows) > 1:
+            groups = {table.items[r].group for r in rows}
+            files = [x for x in files if x.group in groups]
+        dlg = OrderingDialog(it.match.title, len(files), ordering_choices(files), it.numbered_by, self)
+        if not dlg.exec():
+            return
+        ov, errors = Override("ordering", 0, ordering=dlg.ordering()), []
+        for x in files:
+            try:
+                table.replace_group(x.group, x.replan(ov))
+            except Exception as e:
+                errors.append(f"{x.source.name}: {e}")
+        if errors:
+            QMessageBox.warning(self, tr("Reihenfolge des Releases"), "\n".join(errors[:10]))
+        table.selectRow(next((i for i, x in enumerate(table.items) if x.group == it.group), 0))
+        table.details.show_item(table.items[table.currentRow()])  # same row number: no selection change
+        self.log(tr("Reihenfolge des Releases für {n} Dateien gesetzt.", n=len(files)))
 
     def _rematch(self, table: PlanTable, row: int, import_mode: bool) -> None:
         """Pick a TMDB match by hand - for the row, or for all selected rows at once."""
@@ -823,8 +864,11 @@ class MainWindow(QMainWindow):
         context = table._rel(it.source)
         if multi:
             context = tr("{n} Einträge (u. a. {name}) – jede Datei behält ihre Staffel/Folge", n=len(targets), name=it.source.name)
-        dlg = MatchDialog(self.tmdb, it.dialog_kind, query, year,
-                          season=p.season if p else None, episodes=p.episodes if p else None,
+        # the numbers the row has now - they may be translated from the ones in the file name
+        season, episodes = (p.season, p.episodes) if p else (None, None)
+        if it.kind == "episode" and it.target and (now := episode_numbers(it.target.name)):
+            season, episodes = now
+        dlg = MatchDialog(self.tmdb, it.dialog_kind, query, year, season=season, episodes=episodes,
                           episode_fields=import_mode and not multi, kind_fixed=not import_mode,
                           context=context, parent=self)
         if not dlg.exec() or not dlg.result_override:
@@ -832,6 +876,8 @@ class MainWindow(QMainWindow):
         ov = dlg.result_override
         if multi:  # same show/movie for all, but every file keeps its own numbers
             ov = Override(ov.kind, ov.tmdb_id)
+        elif (it.match is None or it.match.tmdb_id != ov.tmdb_id) and (ov.season, ov.episodes) == (season, episodes):
+            ov = Override(ov.kind, ov.tmdb_id)  # another show, numbers untouched: read them anew for that show
         first_group, done, errors = it.group, set(), []
         for t in targets:
             if t.group in done:
@@ -849,7 +895,7 @@ class MainWindow(QMainWindow):
         if multi:
             self.log(tr("Treffer für {n} Einträge gesetzt.", n=len(done)))
         elif import_mode:
-            self._same_name_too(table, first_group, ov)
+            self._same_name_too(table, first_group, dlg.result_override)
 
     def _same_name_too(self, table: PlanTable, group: str, ov: Override) -> None:
         """A match picked by hand for one file: offer it for the other files of that name or release folder."""

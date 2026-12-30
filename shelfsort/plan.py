@@ -28,11 +28,21 @@ class Op:
 @dataclass
 class Override:
     """Manual choice from the match dialog."""
-    kind: str  # "movie" | "show" | "ordering" (which ordering a season's files are numbered by)
+    kind: str  # "movie" | "show" | "ordering" (which ordering a season's or release's files are numbered by)
     tmdb_id: int
     season: int | None = None
     episodes: list[int] | None = None
     ordering: str | None = None
+
+
+@dataclass
+class Reading:
+    """What the number in a release name means in one episode ordering."""
+    ordering: str
+    label: str
+    code: str  # the number in the name, "S02E01"
+    title: str = ""  # empty: the ordering has no such number
+    guid: str = ""
 
 
 @dataclass
@@ -56,6 +66,11 @@ class PlanItem:
     retarget: Callable[[Path], list["PlanItem"]] | None = None
     episode_info: dict | None = None  # TMDB episode (name, overview, still_path) for the details panel
     choices: list[tuple[str, str]] = field(default_factory=list)  # orderings to pick from (value, label)
+    # Import only: the number means different episodes depending on the ordering (Plex's own one first)
+    readings: list[Reading] = field(default_factory=list)
+    numbered_by: str | None = None  # ordering the user picked for the release
+    plex_ordering: str = ""  # label of the ordering the show has in Plex
+    unclashed: tuple[str, str] | None = None  # status and note before "same target as another file"
 
     def add_note(self, text: str) -> None:
         self.note = f"{self.note} · {text}" if self.note else text
@@ -99,24 +114,43 @@ def too_long(it: PlanItem) -> int:
     return longest if longest > MAX_PATH else 0
 
 
-def finalize(items: list[PlanItem]) -> list[PlanItem]:
-    """Flag duplicate targets and over-long paths, preselect what is safe."""
-    seen: dict[str, PlanItem] = {}
+def _preselect(it: PlanItem) -> bool:
+    return it.status == "ok" and bool(it.ops) and it.kind not in ("empty", "leftover")
+
+
+def mark_duplicates(items: list[PlanItem]) -> None:
+    """Flag files with the same target. Run again when rows were re-planned: a clash that is gone clears."""
+    before = [it for it in items if it.unclashed is not None]
+    for it in before:
+        if it.status == "conflict":
+            it.status, it.note = it.unclashed
+        it.unclashed = None
+    targets: dict[str, list[PlanItem]] = {}
     for it in items:
-        if it.target is None or not it.ops:
+        if it.target is not None and it.ops and it.status not in ("done", "error"):
+            targets.setdefault(str(it.target).lower(), []).append(it)
+    for same in targets.values():
+        if len(same) < 2:
             continue
-        key = str(it.target).lower()
-        if key in seen:
-            for x in (seen[key], it):
-                x.status = "conflict"
-                x.add_note(tr("Mehrere Dateien mit gleichem Ziel"))
-        else:
-            seen[key] = it
+        for it in same:
+            it.unclashed = (it.status, it.note)
+            it.status = "conflict"
+            it.add_note(tr("Mehrere Dateien mit gleichem Ziel"))
+            if not any(it is x for x in before):
+                it.selected = False
+    for it in before:
+        if it.unclashed is None:
+            it.selected = _preselect(it)
+
+
+def finalize(items: list[PlanItem]) -> list[PlanItem]:
+    """Flag over-long paths and duplicate targets, preselect what is safe."""
     for it in items:
         if n := too_long(it):
             it.status = "conflict"
             it.add_note(tr("Pfad zu lang ({n} Zeichen, Windows erlaubt {max}) – Titel kürzen oder lange Pfade "
                            "in Windows einschalten", n=n, max=MAX_PATH))
     for it in items:
-        it.selected = it.status == "ok" and bool(it.ops) and it.kind not in ("empty", "leftover")
+        it.selected = _preselect(it)
+    mark_duplicates(items)
     return items
